@@ -134,6 +134,8 @@ test('candidate filters and sorting survive a reload', async ({ page }) => {
   await toggle.click();
   await page.getByLabel('Market profile').selectOption('new');
   await page.getByLabel('Asset type').selectOption('tokenized_stock');
+  await page.getByLabel('Minimum market cap in USD').fill('50000');
+  await page.getByLabel('Maximum market cap in USD').fill('1000000');
   await page.getByLabel('Sort candidates').selectOption('volume');
   await page.getByRole('button', { name: /Sort descending; change direction/ }).click();
   await page.reload();
@@ -141,6 +143,8 @@ test('candidate filters and sorting survive a reload', async ({ page }) => {
   await toggle.click();
   await expect(page.getByLabel('Market profile')).toHaveValue('new');
   await expect(page.getByLabel('Asset type')).toHaveValue('tokenized_stock');
+  await expect(page.getByLabel('Minimum market cap in USD')).toHaveValue('50000');
+  await expect(page.getByLabel('Maximum market cap in USD')).toHaveValue('1000000');
   await expect(page.getByLabel('Sort candidates')).toHaveValue('volume');
   await expect(page.getByRole('button', { name: /Sort ascending; change direction/ })).toBeVisible();
 });

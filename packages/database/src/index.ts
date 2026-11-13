@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Decimal } from 'decimal.js';
 import { classifyAssetType, isEvmAddress, type Address, type AssetType, type Candidate, type CandidateState, type ContractScan, type MarketSnapshot, type PoolAddress, type RiskFlag, type RouteAssessment, type ScoreResult, type SourceStatus, type SwingStudy, type Verdict } from '@doomscout/domain';
+import { candidateMarketCap } from '@doomscout/domain/market-cap';
 import type { DatabaseSchema } from './schema.js';
 
 const migrationsPath = resolve(dirname(fileURLToPath(import.meta.url)), 'migrations');
@@ -76,7 +77,7 @@ function snapshotFromRow(row: any): MarketSnapshot {
 }
 
 export type CandidateSort = 'token' | 'asset_type' | 'score' | 'verdict' | 'state' | 'swing' | 'events_per_day' | 'liquidity' | 'market_cap' | 'volume' | 'volume_liquidity' | 'age' | 'route' | 'route_recovery' | 'flags' | 'updated';
-export interface CandidateFilters { state?: CandidateState; watched?: boolean; verdict?: Verdict; assetType?: AssetType; minScore?: number; minLiquidityUsd?: number; minVolumeUsd?: number; minPairAgeDays?: number; maxPairAgeDays?: number; routeState?: string; riskFlag?: string; search?: string; limit?: number; offset?: number; sort?: CandidateSort; direction?: 'asc' | 'desc' }
+export interface CandidateFilters { state?: CandidateState; watched?: boolean; verdict?: Verdict; assetType?: AssetType; minScore?: number; minLiquidityUsd?: number; minVolumeUsd?: number; minMarketCapUsd?: number; maxMarketCapUsd?: number; minPairAgeDays?: number; maxPairAgeDays?: number; routeState?: string; riskFlag?: string; search?: string; limit?: number; offset?: number; sort?: CandidateSort; direction?: 'asc' | 'desc' }
 export interface RefreshCandidate { chainId: number; address: Address; verdict: Verdict; score: number; lastAssessedAt: string }
 export type JobOrigin = 'manual' | 'import' | 'discovery' | 'watchlist' | 'refresh' | 'universe' | 'maintenance' | 'other';
 export type JobLane = 'watchlist' | 'exploration' | 'refresh' | 'universe';
@@ -164,6 +165,11 @@ export class Repositories {
     if (filters.assetType) candidates = candidates.filter((candidate) => candidate.assetType === filters.assetType);
     if (filters.minLiquidityUsd !== undefined) candidates = candidates.filter((candidate) => Number(candidate.latestSnapshot?.liquidityUsd ?? -1) >= filters.minLiquidityUsd!);
     if (filters.minVolumeUsd !== undefined) candidates = candidates.filter((candidate) => Number(candidate.latestSnapshot?.volume24hUsd ?? -1) >= filters.minVolumeUsd!);
+    if (filters.minMarketCapUsd !== undefined) candidates = candidates.filter((candidate) => Number(candidateMarketCap(candidate)?.value ?? -1) >= filters.minMarketCapUsd!);
+    if (filters.maxMarketCapUsd !== undefined) candidates = candidates.filter((candidate) => {
+      const marketCap = candidateMarketCap(candidate);
+      return marketCap !== null && Number(marketCap.value) <= filters.maxMarketCapUsd!;
+    });
     if (filters.minPairAgeDays !== undefined) candidates = candidates.filter((candidate) => {
       const createdAt = candidate.latestSnapshot?.pairCreatedAt;
       return createdAt ? Date.now() - Date.parse(createdAt) >= filters.minPairAgeDays! * 86_400_000 : false;
@@ -182,7 +188,10 @@ export class Repositories {
       if (filters.sort === 'swing') return candidate.swingScore ?? null;
       if (filters.sort === 'events_per_day') return candidate.swingEventsPerDay ?? null;
       if (filters.sort === 'liquidity') return candidate.latestSnapshot?.liquidityUsd === null || candidate.latestSnapshot?.liquidityUsd === undefined ? null : Number(candidate.latestSnapshot.liquidityUsd);
-      if (filters.sort === 'market_cap') return candidate.latestSnapshot?.marketCapUsd === null || candidate.latestSnapshot?.marketCapUsd === undefined ? null : Number(candidate.latestSnapshot.marketCapUsd);
+      if (filters.sort === 'market_cap') {
+        const marketCap = candidateMarketCap(candidate);
+        return marketCap === null ? null : Number(marketCap.value);
+      }
       if (filters.sort === 'volume') return candidate.latestSnapshot?.volume24hUsd === null || candidate.latestSnapshot?.volume24hUsd === undefined ? null : Number(candidate.latestSnapshot.volume24hUsd);
       if (filters.sort === 'volume_liquidity') return candidate.latestSnapshot?.volume24hUsd === null || candidate.latestSnapshot?.volume24hUsd === undefined || candidate.latestSnapshot.liquidityUsd === null || candidate.latestSnapshot.liquidityUsd === undefined ? null : Number(candidate.latestSnapshot.volume24hUsd) / Math.max(Number(candidate.latestSnapshot.liquidityUsd), 1);
       if (filters.sort === 'age') return candidate.latestSnapshot?.pairCreatedAt ? Date.now() - Date.parse(candidate.latestSnapshot.pairCreatedAt) : null;

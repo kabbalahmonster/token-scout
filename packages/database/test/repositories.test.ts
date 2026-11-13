@@ -265,6 +265,22 @@ describe('repositories', () => {
     expect((await database.repositories.listCandidates({ maxPairAgeDays: 7 })).map((candidate) => candidate.address)).toEqual([newLaunch]);
   });
 
+  it('filters and sorts by reported or estimated market cap', async () => {
+    database = openDatabase(':memory:');
+    const reported = '0x1111111111111111111111111111111111111111' as const;
+    const estimated = '0x2222222222222222222222222222222222222222' as const;
+    const unknown = '0x3333333333333333333333333333333333333333' as const;
+    for (const address of [reported, estimated, unknown]) await database.repositories.upsertCandidate({ chainId: 4663, address });
+    await database.repositories.setCandidateMetadata(4663, estimated, { symbol: 'EST', name: 'Estimated', decimals: 2, totalSupply: '1000000' });
+    const snapshot = (tokenAddress: typeof reported | typeof estimated, fingerprint: string, marketCapUsd: string | null, priceUsd: string | null) => ({ chainId: 4663, tokenAddress, pairAddress: null, dex: 'fixture', priceNative: null, priceUsd, liquidityUsd: null, fdvUsd: null, marketCapUsd, volume5mUsd: null, volume1hUsd: null, volume6hUsd: null, volume24hUsd: null, buys24h: null, sells24h: null, pairCreatedAt: null, sourceTime: null, ingestedAt: new Date().toISOString(), source: 'fixture', fingerprint });
+    await database.repositories.insertSnapshot(snapshot(reported, 'reported-cap', '100000', '1'));
+    await database.repositories.insertSnapshot(snapshot(estimated, 'estimated-cap', null, '2'));
+
+    expect((await database.repositories.listCandidates({ minMarketCapUsd: 50_000 })).map((candidate) => candidate.address)).toEqual([reported]);
+    expect((await database.repositories.listCandidates({ minMarketCapUsd: 10_000, maxMarketCapUsd: 50_000 })).map((candidate) => candidate.address)).toEqual([estimated]);
+    expect((await database.repositories.listCandidates({ sort: 'market_cap', direction: 'desc' })).map((candidate) => candidate.address)).toEqual([reported, estimated, unknown]);
+  });
+
   it('allows a recurring dedupe key after completion without colliding', async () => {
     database = openDatabase(':memory:');
     expect(await database.repositories.enqueue('discover', 'same-window', {})).toBeTypeOf('string');

@@ -155,7 +155,7 @@ navigation, plain-language explanations, and tooltips for every score/flag.
 - Live rankable table/card layout: token, chain, score, verdict, confidence,
   price, liquidity, FDV/market cap when available, pair age, volume,
   buy/sell count, swing score, route state, flags, and freshness.
-- Filter by chain, watchlist, verdict, minimum liquidity/age/volume/score,
+- Filter by chain, watchlist, verdict, minimum/maximum market cap, minimum liquidity/age/volume/score,
   source freshness, route state, and individual risk flags.
 - Sort by composite/swing score, liquidity, volume-to-liquidity, age, price
   change, route recovery, and latest update. Persist named filter presets.

@@ -25,5 +25,11 @@ Queue observability is read-only:
 - Completed assessment jobs snapshot their verdict, score, confidence, start,
   finish, and duration so later candidate refreshes do not rewrite history.
 
+`GET /api/v1/candidates` accepts optional `minMarketCapUsd` and
+`maxMarketCapUsd` bounds. Filtering uses provider-reported market cap when
+available, otherwise the same price × on-chain total-supply estimate displayed
+by Scoutboard. Candidates with no usable market-cap evidence are excluded when
+either bound is active.
+
 Error text is length-bounded and strips URL query strings and credential-like
 values before persistence. The API never contains an execution endpoint.
