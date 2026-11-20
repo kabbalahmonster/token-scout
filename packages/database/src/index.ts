@@ -323,7 +323,13 @@ export class Repositories {
   }
 
   async latestSnapshot(chainId: number, address: Address): Promise<MarketSnapshot | null> {
-    const row = await this.db.selectFrom('market_snapshots').selectAll().where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('ingested_at', 'desc').executeTakeFirst();
+    const row = await this.db.selectFrom('market_snapshots').select([
+      'id', 'chain_id', 'token_address', 'pair_address', 'dex',
+      'price_native', 'price_usd', 'liquidity_usd', 'fdv_usd', 'market_cap_usd',
+      'volume_5m_usd', 'volume_1h_usd', 'volume_6h_usd', 'volume_24h_usd',
+      'buys_24h', 'sells_24h', 'pair_created_at', 'source_time', 'ingested_at',
+      'source', 'fingerprint'
+    ]).where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('ingested_at', 'desc').limit(1).executeTakeFirst();
     return row ? snapshotFromRow(row) : null;
   }
 
@@ -340,7 +346,16 @@ export class Repositories {
   }
 
   async history(chainId: number, address: Address, since?: string, limit = 20_000): Promise<MarketSnapshot[]> {
-    let query = this.db.selectFrom('market_snapshots').selectAll().where('chain_id', '=', chainId).where('token_address', '=', address);
+    // raw_evidence_json can be tens of kilobytes per snapshot and is not part of
+    // MarketSnapshot. Selecting it for a long chart history needlessly
+    // materializes gigabytes of JSON in V8 before snapshotFromRow drops it.
+    let query = this.db.selectFrom('market_snapshots').select([
+      'id', 'chain_id', 'token_address', 'pair_address', 'dex',
+      'price_native', 'price_usd', 'liquidity_usd', 'fdv_usd', 'market_cap_usd',
+      'volume_5m_usd', 'volume_1h_usd', 'volume_6h_usd', 'volume_24h_usd',
+      'buys_24h', 'sells_24h', 'pair_created_at', 'source_time', 'ingested_at',
+      'source', 'fingerprint'
+    ]).where('chain_id', '=', chainId).where('token_address', '=', address);
     if (since) query = query.where('ingested_at', '>=', since);
     const rows = await query.orderBy('ingested_at', 'asc').limit(Math.min(limit, 100_000)).execute();
     return rows.map(snapshotFromRow);
@@ -370,14 +385,14 @@ export class Repositories {
       await trx.updateTable('candidates').set({ swing_score: preferred?.suitability ?? null, swing_events_per_day: preferred?.eventsPerDay ?? null }).where('chain_id', '=', chainId).where('address', '=', address).execute();
     });
   }
-  async latestSwingStudy(chainId: number, address: Address): Promise<SwingStudy | null> { const row = await this.db.selectFrom('swing_studies').select('result_json').where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('generated_at', 'desc').executeTakeFirst(); return row ? JSON.parse(row.result_json) as SwingStudy : null; }
+  async latestSwingStudy(chainId: number, address: Address): Promise<SwingStudy | null> { const row = await this.db.selectFrom('swing_studies').select('result_json').where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('generated_at', 'desc').limit(1).executeTakeFirst(); return row ? JSON.parse(row.result_json) as SwingStudy : null; }
 
   async saveContractScan(scan: ContractScan): Promise<void> { await this.db.insertInto('contract_scans').values({ chain_id: scan.chainId, token_address: scan.address, scan_version: scan.version, code_hash: scan.codeHash, scanned_at: scan.scannedAt, result_json: JSON.stringify(scan) }).execute(); await this.db.updateTable('candidates').set({ flags_json: JSON.stringify(scan.flags), detected_flags_json: JSON.stringify(riskFlagSummaries(scan.flags)), updated_at: scan.scannedAt }).where('chain_id', '=', scan.chainId).where('address', '=', scan.address).execute(); }
-  async latestContractScan(chainId: number, address: Address): Promise<ContractScan | null> { const row = await this.db.selectFrom('contract_scans').select('result_json').where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('scanned_at', 'desc').executeTakeFirst(); if (!row) return null; const scan = JSON.parse(row.result_json) as ContractScan; return { ...scan, flags: visibleRiskFlags(scan.flags) }; }
+  async latestContractScan(chainId: number, address: Address): Promise<ContractScan | null> { const row = await this.db.selectFrom('contract_scans').select('result_json').where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('scanned_at', 'desc').limit(1).executeTakeFirst(); if (!row) return null; const scan = JSON.parse(row.result_json) as ContractScan; return { ...scan, flags: visibleRiskFlags(scan.flags) }; }
   async saveRouteAssessment(chainId: number, address: Address, assessment: RouteAssessment): Promise<void> { await this.db.transaction().execute(async (trx) => { await trx.insertInto('route_assessments').values({ chain_id: chainId, token_address: address, assessed_at: new Date().toISOString(), provider: assessment.buy?.provider ?? null, state: assessment.state, result_json: JSON.stringify(assessment) }).execute(); await trx.updateTable('candidates').set({ route_state: assessment.state, route_recovery_pct: assessment.recoveryPct }).where('chain_id', '=', chainId).where('address', '=', address).execute(); }); }
-  async latestRouteAssessment(chainId: number, address: Address): Promise<RouteAssessment | null> { const row = await this.db.selectFrom('route_assessments').select('result_json').where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('assessed_at', 'desc').executeTakeFirst(); return row ? JSON.parse(row.result_json) as RouteAssessment : null; }
+  async latestRouteAssessment(chainId: number, address: Address): Promise<RouteAssessment | null> { const row = await this.db.selectFrom('route_assessments').select('result_json').where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('assessed_at', 'desc').limit(1).executeTakeFirst(); return row ? JSON.parse(row.result_json) as RouteAssessment : null; }
   async saveScore(chainId: number, address: Address, score: ScoreResult): Promise<void> { await this.db.transaction().execute(async (trx) => { const candidate = await trx.selectFrom('candidates').select('watched').where('chain_id', '=', chainId).where('address', '=', address).executeTakeFirst(); await trx.insertInto('score_history').values({ chain_id: chainId, token_address: address, score_version: score.version, calculated_at: score.calculatedAt, score: score.score, confidence: score.confidence, verdict: score.verdict, result_json: JSON.stringify(score) }).execute(); await trx.updateTable('candidates').set({ score: score.score, confidence: score.confidence, verdict: score.verdict, score_version: score.version, state: candidate?.watched === 1 ? 'watched' : 'assessed', last_error_code: null, last_error_message: null, last_error_at: null, updated_at: score.calculatedAt }).where('chain_id', '=', chainId).where('address', '=', address).execute(); }); await this.emit('score.updated', { chainId, address, score }); }
-  async latestScore(chainId: number, address: Address): Promise<ScoreResult | null> { const row = await this.db.selectFrom('score_history').select('result_json').where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('calculated_at', 'desc').executeTakeFirst(); return row ? JSON.parse(row.result_json) as ScoreResult : null; }
+  async latestScore(chainId: number, address: Address): Promise<ScoreResult | null> { const row = await this.db.selectFrom('score_history').select('result_json').where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('calculated_at', 'desc').limit(1).executeTakeFirst(); return row ? JSON.parse(row.result_json) as ScoreResult : null; }
 
   async createWatchlist(input: { name: string; labels?: string[]; assessmentBudgetWei?: string; intendedPositionCount?: number }): Promise<{ id: string }> { const id = randomUUID(); const now = new Date().toISOString(); await this.db.insertInto('watchlists').values({ id, name: input.name, labels_json: JSON.stringify(input.labels ?? []), assessment_budget_wei: input.assessmentBudgetWei ?? null, intended_position_count: input.intendedPositionCount ?? null, created_at: now, updated_at: now }).execute(); return { id }; }
   async listWatchlists(): Promise<Array<{ id: string; name: string; labels: string[]; assessmentBudgetWei: string | null; intendedPositionCount: number | null }>> { const rows = await this.db.selectFrom('watchlists').selectAll().orderBy('name').execute(); return rows.map((row) => ({ id: row.id, name: row.name, labels: JSON.parse(row.labels_json) as string[], assessmentBudgetWei: row.assessment_budget_wei, intendedPositionCount: row.intended_position_count })); }
