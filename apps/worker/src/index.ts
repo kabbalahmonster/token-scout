@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '@doomscout/config';
-import { openDatabase, type JobQueuePreference } from '@doomscout/database';
+import { openDatabase, recycleStorage, type JobQueuePreference } from '@doomscout/database';
 import { AssessmentService, staleAfterSeconds } from './service.js';
+import { storagePressure, type StoragePressure } from './storage.js';
 
 const config = loadConfig();
 const database = openDatabase(config.DATABASE_PATH);
@@ -10,19 +11,40 @@ const workerId = `worker-${randomUUID().slice(0, 8)}`;
 let stopping = false;
 const fairQueuePattern: JobQueuePreference[] = ['watchlist', 'watchlist', 'watchlist', 'exploration-newest', 'watchlist', 'watchlist', 'refresh', 'exploration', 'watchlist', 'watchlist', 'universe', 'exploration-newest'];
 let queueSlot = 0;
+let pressure: StoragePressure = { pressured: false, freeBytes: null, reason: 'disabled' };
+let lastPressureState: boolean | null = null;
 
 function log(level: 'info' | 'warn' | 'error', event: string, detail: Record<string, unknown> = {}) {
   console.log(JSON.stringify({ level, event, at: new Date().toISOString(), ...detail }));
 }
 
+async function refreshStoragePressure(): Promise<void> {
+  pressure = await storagePressure(config.DATABASE_PATH, config.STORAGE_MIN_FREE_BYTES, config.STORAGE_PRESSURE_GUARD_ENABLED);
+  if (pressure.reason === 'stat_failed') log('warn', 'storage.pressure_probe_failed', { action: 'fail_open' });
+  if (lastPressureState !== pressure.pressured) {
+    lastPressureState = pressure.pressured;
+    log(pressure.pressured ? 'warn' : 'info', pressure.pressured ? 'storage.pressure_entered' : 'storage.pressure_cleared', {
+      freeBytes: pressure.freeBytes,
+      minimumFreeBytes: config.STORAGE_MIN_FREE_BYTES,
+      action: pressure.pressured ? 'pausing_nonessential_ingestion' : 'resuming_ingestion'
+    });
+    // Events are useful when capacity remains, but logging must still work
+    // when SQLite itself cannot accept another write.
+    try { await database.repositories.emit('storage.pressure', { ...pressure, minimumFreeBytes: config.STORAGE_MIN_FREE_BYTES }); } catch { log('warn', 'storage.pressure_event_skipped'); }
+  }
+}
+
 async function schedule(): Promise<void> {
   const now = Date.now();
+  await refreshStoragePressure();
   const recovered = await database.repositories.recoverExpiredJobLeases(new Date(now - config.JOB_LEASE_SECONDS * 1000).toISOString());
   if (recovered > 0) log('warn', 'jobs.leases_recovered', { recovered });
-  await database.repositories.enqueueScheduled('discover', `discovery:${Math.floor(now / (config.DISCOVERY_INTERVAL_SECONDS * 1000))}`, {});
+  if (!pressure.pressured) await database.repositories.enqueueScheduled('discover', `discovery:${Math.floor(now / (config.DISCOVERY_INTERVAL_SECONDS * 1000))}`, {});
+  // A watchlist is an operator-selected safety signal, not broad ingestion.
+  // Keep it and retention alive while the pressure guard sheds discovery.
   const watched = await database.repositories.listCandidates({ watched: true, limit: 2000 });
   await Promise.all(watched.map((candidate) => database.repositories.enqueueScheduled('assess', `watch:${candidate.chainId}:${candidate.address}:${Math.floor(now / (config.WATCHED_POLL_SECONDS * 1000))}`, { chainId: candidate.chainId, address: candidate.address })));
-  if (config.CANDIDATE_REFRESH_ENABLED) {
+  if (!pressure.pressured && config.CANDIDATE_REFRESH_ENABLED) {
     const assessedBefore = new Date(now - config.CANDIDATE_REFRESH_SECONDS * 1000).toISOString();
     const refresh = await database.repositories.listRefreshCandidates({
       assessedBefore,
@@ -35,7 +57,7 @@ async function schedule(): Promise<void> {
       { chainId: candidate.chainId, address: candidate.address }
     )));
   }
-  if (config.UNIVERSE_REFRESH_ENABLED) {
+  if (!pressure.pressured && config.UNIVERSE_REFRESH_ENABLED) {
     const assessedBefore = new Date(now - config.UNIVERSE_REFRESH_SECONDS * 1000).toISOString();
     const refresh = await database.repositories.listUniverseRefreshCandidates({
       assessedBefore,
@@ -64,7 +86,7 @@ async function schedule(): Promise<void> {
 }
 
 async function runJob(): Promise<boolean> {
-  const job = await database.repositories.claimJob(workerId, fairQueuePattern[queueSlot % fairQueuePattern.length]);
+  const job = await database.repositories.claimJob(workerId, fairQueuePattern[queueSlot % fairQueuePattern.length], pressure.pressured);
   if (!job) return false;
   if (job.lane !== 'urgent') queueSlot = (queueSlot + 1) % fairQueuePattern.length;
   try {
@@ -90,6 +112,11 @@ async function runJob(): Promise<boolean> {
         log('info', 'housekeeping.completed', { ...report });
       } else {
         await database.repositories.retention(config.RAW_RETENTION_DAYS, config.CANDLE_RETENTION_DAYS, config.HOURLY_RETENTION_DAYS);
+      }
+      if (config.STORAGE_RECYCLE_ENABLED) {
+        const recycle = recycleStorage(database.sqlite, config.STORAGE_RECYCLE_MAX_PAGES);
+        log(recycle.supported ? 'info' : 'warn', recycle.supported ? 'storage.recycle_completed' : 'storage.recycle_skipped', { ...recycle });
+        try { await database.repositories.emit('storage.recycle', recycle); } catch { log('warn', 'storage.recycle_event_skipped'); }
       }
     }
     else throw new Error(`Unknown job kind: ${job.kind}`);

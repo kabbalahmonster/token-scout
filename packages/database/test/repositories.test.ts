@@ -45,6 +45,17 @@ describe('repositories', () => {
     expect((await database.repositories.claimJob('test'))?.payload).toEqual({ lane: 'universe' });
   });
 
+  it('serves only retention, manual, and watchlist work during storage pressure', async () => {
+    database = openDatabase(':memory:');
+    await database.repositories.enqueue('discover', 'discovery:1', { lane: 'discovery' });
+    await database.repositories.enqueue('assess', 'explore:4663:new:1', { lane: 'explore' });
+    await database.repositories.enqueue('assess', 'watch:4663:watched:1', { lane: 'watch' });
+    await database.repositories.enqueueScheduled('retention', 'retention:2026-01-01', {});
+    expect((await database.repositories.claimJob('test', undefined, true))?.kind).toBe('retention');
+    expect((await database.repositories.claimJob('test', undefined, true))?.payload).toEqual({ lane: 'watch' });
+    expect(await database.repositories.claimJob('test', undefined, true)).toBeNull();
+  });
+
   it('coalesces periodic assessment buckets by contract and promotes watchlist priority', async () => {
     database = openDatabase(':memory:');
     const address = '0x1111111111111111111111111111111111111111' as const;

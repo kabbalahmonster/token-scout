@@ -68,7 +68,14 @@ const configSchema = z.object({
   ALERT_RETENTION_DAYS: z.coerce.number().int().min(1).default(90),
   APP_EVENT_RETENTION_DAYS: z.coerce.number().int().min(1).default(7),
   ASSESSMENT_DETAIL_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),
-  ASSESSMENT_DAILY_RETENTION_DAYS: z.coerce.number().int().min(1).default(730)
+  ASSESSMENT_DAILY_RETENTION_DAYS: z.coerce.number().int().min(1).default(730),
+  // Storage safety is deliberately enabled by default. A stat failure fails
+  // open: an unavailable filesystem probe must not stop research by itself.
+  STORAGE_PRESSURE_GUARD_ENABLED: booleanString.default(true),
+  STORAGE_MIN_FREE_BYTES: z.coerce.number().int().min(0).default(5 * 1024 * 1024 * 1024),
+  STORAGE_RECYCLE_ENABLED: booleanString.default(false),
+  STORAGE_RECYCLE_MAX_PAGES: z.coerce.number().int().min(0).max(1_000_000).default(50_000),
+  BACKUP_RETENTION_DAYS: z.coerce.number().int().min(1).default(14)
 });
 
 export type AppConfig = z.output<typeof configSchema>;

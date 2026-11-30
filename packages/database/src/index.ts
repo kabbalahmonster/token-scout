@@ -13,6 +13,34 @@ const migrationsPath = resolve(dirname(fileURLToPath(import.meta.url)), 'migrati
 
 export interface OpenDatabase { db: Kysely<DatabaseSchema>; sqlite: Database.Database; repositories: Repositories; close: () => Promise<void> }
 
+export interface StorageRecycleReport {
+  supported: boolean;
+  autoVacuum: number;
+  freelistBefore: number;
+  freelistAfter: number;
+  pagesRequested: number;
+  checkpoint: unknown;
+}
+
+/**
+ * Reclaim pages only when SQLite was created with incremental auto-vacuum.
+ * Full VACUUM creates a second database-sized file, so it is intentionally
+ * never attempted here (especially when the filesystem is already pressured).
+ */
+export function recycleStorage(sqlite: Database.Database, maxPages: number): StorageRecycleReport {
+  const autoVacuum = Number(sqlite.pragma('auto_vacuum', { simple: true }));
+  const freelistBefore = Number(sqlite.pragma('freelist_count', { simple: true }));
+  let checkpoint: unknown = null;
+  try { checkpoint = sqlite.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* a busy reader simply defers WAL truncation */ }
+  if (autoVacuum !== 2 || maxPages === 0 || freelistBefore === 0) {
+    return { supported: autoVacuum === 2, autoVacuum, freelistBefore, freelistAfter: freelistBefore, pagesRequested: 0, checkpoint };
+  }
+  const pagesRequested = Math.min(freelistBefore, maxPages);
+  sqlite.pragma(`incremental_vacuum(${pagesRequested})`);
+  const freelistAfter = Number(sqlite.pragma('freelist_count', { simple: true }));
+  return { supported: true, autoVacuum, freelistBefore, freelistAfter, pagesRequested, checkpoint };
+}
+
 export function migrate(sqlite: Database.Database): void {
   sqlite.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
   const migrations = readdirSync(migrationsPath).filter((file) => file.endsWith('.sql')).sort();
@@ -31,6 +59,10 @@ export function migrate(sqlite: Database.Database): void {
 export function openDatabase(path: string): OpenDatabase {
   if (path !== ':memory:') mkdirSync(dirname(resolve(path)), { recursive: true });
   const sqlite = new Database(path);
+  // This only affects a new/empty database. Existing databases remain as-is:
+  // switching auto_vacuum would require a full VACUUM and its dangerous extra
+  // disk allocation. recycleStorage reports that condition instead.
+  sqlite.pragma('auto_vacuum = INCREMENTAL');
   sqlite.pragma('journal_mode = WAL');
   sqlite.pragma('synchronous = NORMAL');
   sqlite.pragma('foreign_keys = ON');
@@ -595,7 +627,7 @@ export class Repositories {
     return rows.map((row) => ({ id: row.id, jobId: row.job_id, eventType: row.event_type, stage: row.stage, message: row.message, progressPercent: row.progress_percent, createdAt: row.created_at }));
   }
 
-  async claimJob(workerId: string, preferredLane?: JobQueuePreference): Promise<{ id: string; kind: string; payload: any; attempts: number; lane: JobLane | 'urgent' | 'other' } | null> {
+  async claimJob(workerId: string, preferredLane?: JobQueuePreference, essentialOnly = false): Promise<{ id: string; kind: string; payload: any; attempts: number; lane: JobLane | 'urgent' | 'other' } | null> {
     return this.db.transaction().execute(async (trx) => {
       const laneOrder = preferredLane === 'watchlist'
         ? sql<number>`CASE WHEN dedupe_key LIKE 'watch:%' THEN 0 ELSE 1 END`
@@ -609,7 +641,13 @@ export class Repositories {
       const laneAgeOrder = preferredLane === 'exploration-newest'
         ? sql<string>`CASE WHEN kind = 'assess' AND dedupe_key NOT LIKE 'manual:%' AND dedupe_key NOT LIKE 'watch:%' AND dedupe_key NOT LIKE 'refresh:%' AND dedupe_key NOT LIKE 'universe:%' THEN created_at ELSE '' END DESC`
         : sql<string>`CASE WHEN 1 = 1 THEN '' ELSE created_at END`;
-      const row = await trx.selectFrom('jobs').selectAll().where('state', '=', 'queued').where('run_after', '<=', new Date().toISOString())
+      let query = trx.selectFrom('jobs').selectAll().where('state', '=', 'queued').where('run_after', '<=', new Date().toISOString());
+      if (essentialOnly) query = query.where((eb) => eb.or([
+        eb('kind', '=', 'retention'),
+        eb('dedupe_key', 'like', 'manual:%'),
+        eb('dedupe_key', 'like', 'watch:%')
+      ]));
+      const row = await query
         .orderBy(sql`CASE WHEN dedupe_key LIKE 'manual:%' OR kind = 'discover' OR kind = 'retention' THEN 0 ELSE 1 END`)
         .orderBy(laneOrder)
         .orderBy(laneAgeOrder)

@@ -109,6 +109,24 @@ fractions (`0.05` means 5%). Endpoint URLs may contain credentials for a user's
 optional provider but are redacted from startup logs; free public defaults are
 always sufficient for core operation.
 
+## Disk safety, backups, and SQLite recycling
+
+`STORAGE_PRESSURE_GUARD_ENABLED=true` checks free space before scheduling. Below
+`STORAGE_MIN_FREE_BYTES` (5 GiB by default), the worker pauses discovery and
+background refresh/universe assessments. Retention, explicit manual assessments,
+and watchlist polling continue; already queued nonessential jobs remain queued
+until space recovers.
+
+Use `BACKUP_RETENTION_DAYS=14` with `pnpm db:backup -- --rotate` to create an
+online backup and prune only DoomScout-named backup files older than that window.
+`pnpm db:rotate-backups` performs only the rotation.
+
+`STORAGE_RECYCLE_ENABLED=false` is opt-in. `pnpm db:recycle` reports whether
+the database supports incremental `auto_vacuum`; it skips unsupported databases.
+With the switch enabled, `pnpm db:recycle -- --apply` runs bounded incremental
+vacuum only. It never runs SQLite `VACUUM` or creates a database-sized copy on
+the same filesystem.
+
 Production non-local API binding fails closed unless `AUTH_TOKEN` is at least
 32 characters. Prefer a loopback bind or private Compose network even with TLS.
 Compose publishes only the web proxy on loopback and defaults `PUBLIC_READ=false`.

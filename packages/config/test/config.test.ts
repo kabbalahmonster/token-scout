@@ -52,4 +52,12 @@ describe('retention configuration', () => {
   it('rejects compaction horizons that would invert recent and daily retention', () => {
     expect(() => loadConfig({ NODE_ENV: 'test', DATABASE_PATH: ':memory:', ASSESSMENT_DETAIL_RETENTION_DAYS: '90', ASSESSMENT_DAILY_RETENTION_DAYS: '30' })).toThrow('ASSESSMENT_DAILY_RETENTION_DAYS');
   });
+
+  it('enables conservative storage protection by default and accepts an explicit threshold', () => {
+    const config = loadConfig({ NODE_ENV: 'test', DATABASE_PATH: ':memory:', STORAGE_MIN_FREE_BYTES: '1048576', STORAGE_RECYCLE_MAX_PAGES: '100' });
+    expect(config.STORAGE_PRESSURE_GUARD_ENABLED).toBe(true);
+    expect(config.STORAGE_MIN_FREE_BYTES).toBe(1_048_576);
+    expect(config.STORAGE_RECYCLE_ENABLED).toBe(false);
+    expect(config.STORAGE_RECYCLE_MAX_PAGES).toBe(100);
+  });
 });

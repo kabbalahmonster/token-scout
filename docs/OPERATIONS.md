@@ -109,6 +109,21 @@ candidates, queued/running jobs, or the latest score, swing study, contract
 scan, route assessment, or per-token alert kind. Restore the pre-apply backup
 and roll back the application revision if the configured policy was wrong.
 
+## Storage recovery
+
+When worker logs show `storage.pressure_entered`, retention remains active while
+new discovery and background refresh work pause. After reclaiming host space,
+use online backup rotation to keep the backup directory bounded:
+
+```bash
+DATABASE_PATH=./data/doomscout.db pnpm db:backup -- --rotate
+```
+
+`pnpm db:recycle` is a preview. Only enable `STORAGE_RECYCLE_ENABLED=true` and
+run `pnpm db:recycle -- --apply` when it reports incremental auto-vacuum
+support. It intentionally refuses full SQLite `VACUUM`, which could require a
+second database-sized allocation on the same disk.
+
 ## Upgrade and rollback
 
 Back up first, fetch a reviewed revision, then rebuild. A rollback is a checkout
