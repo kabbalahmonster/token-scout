@@ -445,3 +445,20 @@ Document logs, upgrades, backups, restores, rollback, and teardown.
    ranking, and tests.
 5. Add quote adapters and recommendation/export.
 6. Add alerts, ops/security/backup, E2E coverage, and deployment handoff.
+
+### Incremental swing-study compression
+
+On Node 22.15+ with native Zstandard, run
+`node scripts/compact-studies.mjs --apply` with DATABASE_PATH pointing at the
+existing incremental-auto-vacuum SQLite file. Use one systemd oneshot every
+five minutes (maximum work budget 210 seconds per invocation; do not overlap).
+Run `node --test scripts/compact-studies.test.mjs` before activation.
+
+Older swing study results use a JSON envelope with a single _zstd1 field
+(base64 Zstandard UTF-8 JSON). Compression verifies exact round trips before
+conditional updates. The newest study stays plain. No market samples, studies
+or watchlist records are deleted by this job. The study_compaction watermark
+is committed atomically with each batch. External SQL consumers must decode
+the envelope before interpreting archived results. Normal retention still
+applies. Stop the timer to pause maintenance; do not downgrade readers if
+archived rows may become current.

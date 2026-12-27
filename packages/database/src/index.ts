@@ -1,3 +1,4 @@
+import * as zlib from 'node:zlib';
 import Database from 'better-sqlite3';
 import { Kysely, SqliteDialect, sql } from 'kysely';
 import { createHash, randomUUID } from 'node:crypto';
@@ -417,7 +418,15 @@ export class Repositories {
       await trx.updateTable('candidates').set({ swing_score: preferred?.suitability ?? null, swing_events_per_day: preferred?.eventsPerDay ?? null }).where('chain_id', '=', chainId).where('address', '=', address).execute();
     });
   }
-  async latestSwingStudy(chainId: number, address: Address): Promise<SwingStudy | null> { const row = await this.db.selectFrom('swing_studies').select('result_json').where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('generated_at', 'desc').limit(1).executeTakeFirst(); return row ? JSON.parse(row.result_json) as SwingStudy : null; }
+  async latestSwingStudy(chainId: number, address: Address): Promise<SwingStudy | null> {
+    const row = await this.db.selectFrom('swing_studies').select('result_json').where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('generated_at', 'desc').limit(1).executeTakeFirst();
+    if (!row) return null;
+    const value = JSON.parse(row.result_json) as SwingStudy | { _zstd1: string };
+    if ('_zstd1' in value) {
+      return JSON.parse(zlib.zstdDecompressSync(Buffer.from(value._zstd1, 'base64')).toString('utf8')) as SwingStudy;
+    }
+    return value;
+  }
 
   async saveContractScan(scan: ContractScan): Promise<void> { await this.db.insertInto('contract_scans').values({ chain_id: scan.chainId, token_address: scan.address, scan_version: scan.version, code_hash: scan.codeHash, scanned_at: scan.scannedAt, result_json: JSON.stringify(scan) }).execute(); await this.db.updateTable('candidates').set({ flags_json: JSON.stringify(scan.flags), detected_flags_json: JSON.stringify(riskFlagSummaries(scan.flags)), updated_at: scan.scannedAt }).where('chain_id', '=', scan.chainId).where('address', '=', scan.address).execute(); }
   async latestContractScan(chainId: number, address: Address): Promise<ContractScan | null> { const row = await this.db.selectFrom('contract_scans').select('result_json').where('chain_id', '=', chainId).where('token_address', '=', address).orderBy('scanned_at', 'desc').limit(1).executeTakeFirst(); if (!row) return null; const scan = JSON.parse(row.result_json) as ContractScan; return { ...scan, flags: visibleRiskFlags(scan.flags) }; }
