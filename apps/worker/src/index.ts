@@ -134,10 +134,22 @@ async function runJob(): Promise<boolean> {
 async function main(): Promise<void> {
   log('info', 'worker.started', { workerId, chainId: config.CHAIN_ID });
   let lastSchedule = 0;
+  let busyCount = 0;
   while (!stopping) {
-    if (Date.now() - lastSchedule > 10_000) { await schedule(); lastSchedule = Date.now(); }
-    const worked = await runJob();
-    if (!worked) await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      if (Date.now() - lastSchedule > 10_000) { await schedule(); lastSchedule = Date.now(); }
+      const worked = await runJob();
+      busyCount = 0;
+      if (!worked) await new Promise((resolve) => setTimeout(resolve, 1000));
+    } catch (error) {
+      // Resume at the scheduler, never replay a partially completed job here.
+      // Jobs with uncommitted terminal state remain covered by lease recovery.
+      const code = (error as { code?: string } | null)?.code;
+      if (typeof code !== 'string' || !/^SQLITE_BUSY(?:_|$)/.test(code)) throw error;
+      const delayMs = Math.min(5000, 250 * 2 ** Math.min(busyCount++, 5)) + Math.floor(Math.random() * 200);
+      log('warn', 'worker.storage_busy', { code, delayMs });
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
   }
 }
 

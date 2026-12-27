@@ -22,13 +22,14 @@ export function compact(db, seconds = 210) {
     AND EXISTS (SELECT 1 FROM swing_studies n WHERE n.chain_id=s.chain_id AND n.token_address=s.token_address
     AND n.generated_at>s.generated_at)`);
   const save = db.prepare('INSERT OR REPLACE INTO study_compaction VALUES(1,?)');
+  const pause = new Int32Array(new SharedArrayBuffer(4));
   let done=0, changed=0;
   const commit = db.transaction((batch, mark) => {
     for (const args of batch) changed += write.run(...args).changes;
     save.run(mark);
   });
   const recycle = () => {
-    if (db.pragma('freelist_count',{simple:true})>0) db.pragma('incremental_vacuum(2048)');
+    if (db.pragma('freelist_count',{simple:true})>0) db.pragma('incremental_vacuum(512)');
     db.pragma('wal_checkpoint(PASSIVE)');
   };
   recycle();
@@ -45,11 +46,16 @@ export function compact(db, seconds = 210) {
       if (zstdDecompressSync(Buffer.from(JSON.parse(packed)._zstd1,'base64')).toString()!==raw) throw Error('round trip failed');
       batch.push([packed,id,raw]);
       bytes+=Buffer.byteLength(raw);
-    } while (done<ids.length && (bytes<3000000 || Math.max(ids[done].id,ids[done].successor)===mark));
+    } while (done<ids.length && (bytes<1000000 || Math.max(ids[done].id,ids[done].successor)===mark));
     commit.immediate(batch,mark);
+    // Yield to queued writers between short maintenance transactions.
+    Atomics.wait(pause, 0, 0, 8);
     if (db.pragma('freelist_count',{simple:true})>=1024) recycle();
   }
-  while (Date.now()<end && db.pragma('freelist_count',{simple:true})>0) recycle();
+  while (Date.now()<end && db.pragma('freelist_count',{simple:true})>0) {
+    recycle();
+    Atomics.wait(pause, 0, 0, 8);
+  }
   return {changed,done,pending:ids.length-done};
 }
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {

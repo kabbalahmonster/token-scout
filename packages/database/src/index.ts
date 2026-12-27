@@ -1,6 +1,6 @@
 import * as zlib from 'node:zlib';
 import Database from 'better-sqlite3';
-import { Kysely, SqliteDialect, sql } from 'kysely';
+import { CompiledQuery, Kysely, SqliteDialect, sql } from 'kysely';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -57,6 +57,18 @@ export function migrate(sqlite: Database.Database): void {
   }
 }
 
+// Repository transactions perform writes. Reserve the writer before the first
+// SELECT: a stale WAL snapshot cannot be upgraded, even with busy_timeout.
+class WriteDialect extends SqliteDialect {
+  override createDriver() {
+    const driver = super.createDriver();
+    driver.beginTransaction = async (connection) => {
+      await connection.executeQuery(CompiledQuery.raw('BEGIN IMMEDIATE'));
+    };
+    return driver;
+  }
+}
+
 export function openDatabase(path: string): OpenDatabase {
   if (path !== ':memory:') mkdirSync(dirname(resolve(path)), { recursive: true });
   const sqlite = new Database(path);
@@ -69,7 +81,7 @@ export function openDatabase(path: string): OpenDatabase {
   sqlite.pragma('foreign_keys = ON');
   sqlite.pragma('busy_timeout = 5000');
   migrate(sqlite);
-  const db = new Kysely<DatabaseSchema>({ dialect: new SqliteDialect({ database: sqlite }) });
+  const db = new Kysely<DatabaseSchema>({ dialect: new WriteDialect({ database: sqlite }) });
   const repositories = new Repositories(db);
   return { db, sqlite, repositories, close: async () => { await db.destroy(); } };
 }
